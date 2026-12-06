@@ -1,9 +1,12 @@
 import os
 import sys
 sys.dont_write_bytecode = True
+import json
+import sqlite3
 import subprocess
 import shutil
 import urllib.request
+import uuid
 import configparser
 from pathlib import Path
 
@@ -144,6 +147,51 @@ def prepare(update=False):
     download_remote_files(config)
 
 
+def find_opencode_session_id(title):
+    try:
+        res = subprocess.run(
+            [AI_CLI, "session", "list", "--format", "json", "-n", "20"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            sessions = json.loads(res.stdout)
+            if isinstance(sessions, list):
+                for s in sessions:
+                    if isinstance(s, dict) and s.get("title") == title and s.get("id"):
+                        return s["id"]
+    except Exception:
+        pass
+
+    db_path = os.path.join(os.path.expanduser("~"), ".local", "share", "opencode", "opencode.db")
+    if os.path.isfile(db_path):
+        try:
+            with sqlite3.connect(db_path) as db:
+                row = db.execute(
+                    "SELECT id FROM session WHERE title = ? ORDER BY time_updated DESC LIMIT 1",
+                    (title,),
+                ).fetchone()
+                if row:
+                    return row[0]
+        except Exception:
+            pass
+    return None
+
+
+def cleanup_opencode_session(title):
+    session_id = find_opencode_session_id(title)
+    if not session_id:
+        return
+    try:
+        subprocess.run(
+            [AI_CLI, "session", "delete", session_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
 def do_push(manual=False, additional=""):
     prepare(update=True)
 
@@ -162,7 +210,8 @@ def do_push(manual=False, additional=""):
 
     print("=== Running AI committer ===")
 
-    cmd = [AI_CLI] + AI_CMD.split()
+    run_title = f"[COMMIT_PIPELINE:{uuid.uuid4().hex[:8]}]"
+    cmd = [AI_CLI] + AI_CMD.split() + ["--title", run_title]
     if AI_MODEL:
         cmd.extend(["--model", AI_MODEL])
     if AI_VARIANT:
@@ -181,6 +230,7 @@ def do_push(manual=False, additional=""):
 
     cmd.append(prompt)
     subprocess.run(cmd, check=True)
+    cleanup_opencode_session(run_title)
     print("=== Done ===")
 
 if __name__ == "__main__":
